@@ -2,10 +2,10 @@
 #include <U8g2lib.h>
 #include "pines.h"
 
-// OLED 0.96" SSD1306 128x64. Si fueran SH1106 (1.3"), cambiar SSD1306_128X64_NONAME por SH1106_128X64_NONAME.
+// OLED 1.3" SH1106 128x64 (modelo 130IIC V22). Si fueran de 0.96" (SSD1306), cambiar SH1106_128X64_NONAME por SSD1306_128X64_NONAME.
 // La pantalla 2 va por I2C por software: la cámara ya ocupa el segundo bus I2C del chip.
-static U8G2_SSD1306_128X64_NONAME_F_HW_I2C p1(U8G2_R0, U8X8_PIN_NONE, OLED1_SCL, OLED1_SDA);
-static U8G2_SSD1306_128X64_NONAME_F_SW_I2C p2(U8G2_R0, OLED2_SCL, OLED2_SDA, U8X8_PIN_NONE);
+static U8G2_SH1106_128X64_NONAME_F_HW_I2C p1(U8G2_R0, U8X8_PIN_NONE, OLED1_SCL, OLED1_SDA);
+static U8G2_SH1106_128X64_NONAME_F_SW_I2C p2(U8G2_R0, OLED2_SCL, OLED2_SDA, U8X8_PIN_NONE);
 
 static const uint8_t *GRANDE = u8g2_font_helvB12_tf; // fuentes _tf: incluyen acentos (UTF-8)
 static const uint8_t *CHICA = u8g2_font_6x12_tf;

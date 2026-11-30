@@ -1,0 +1,15 @@
+--- a/components/bootloader_support/bootloader_flash/src/bootloader_flash.c
++++ b/components/bootloader_support/bootloader_flash/src/bootloader_flash.c
+@@ -956,6 +956,12 @@
+         if (cpid >= 0x15 && cpid <= 0x16) {
+             matched =  true;
+         }
++    } else if (mfid == 0x70) {
++        // ClasificadorIOT: XMC XM25QH128C / XM25QH128AHIG (RDID 0x207018) de las placas ESP32-S3 N16R8 clon.
++        // Mismo rango de capacidad que la familia 0x41. Ver espressif/esp-idf#18947.
++        if (cpid >= 0x17 && cpid <= 0x20) {
++            matched = true;
++        }
+     }
+     return matched;
+ }

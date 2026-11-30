@@ -26,7 +26,14 @@ static void mostrarEstado() {
 
 static Respuesta tomarYClasificar() {
   if (!camaraLista) camaraLista = iniciarCamara(); // reintenta si falló al encender
-  camera_fb_t *fb = camaraLista ? esp_camera_fb_get() : nullptr;
+  camera_fb_t *fb = camaraLista ? tomarFoto() : nullptr;
+  if (!fb) {
+    // La cámara a veces se traba (por ruido del Wi-Fi o un bajón de voltaje): se reinicia y se reintenta una vez.
+    Serial.println("La camara no entrego foto; reiniciandola...");
+    if (camaraLista) esp_camera_deinit();
+    camaraLista = iniciarCamara();
+    fb = camaraLista ? tomarFoto() : nullptr;
+  }
   if (!fb) {
     Respuesta r;
     r.estado = Estado::ERROR_CAMARA;

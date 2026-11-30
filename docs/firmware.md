@@ -19,8 +19,10 @@ Programa de la ESP32-S3. Al presionar el botón toma una foto, la manda por HTTP
 8. [Seguridad](#seguridad)
 9. [Configuración de compilación](#configuración-de-compilación)
 10. [Compilar, subir y ver el Monitor Serie](#compilar-subir-y-ver-el-monitor-serie)
-11. [Ajustes al circuito real](#ajustes-al-circuito-real)
-12. [Límites conocidos](#límites-conocidos)
+11. [Pruebas de hardware](#pruebas-de-hardware)
+12. [Problemas encontrados y cómo se resolvieron](#problemas-encontrados-y-cómo-se-resolvieron)
+13. [Ajustes al circuito real](#ajustes-al-circuito-real)
+14. [Límites conocidos](#límites-conocidos)
 
 ## Hardware
 
@@ -28,7 +30,7 @@ Programa de la ESP32-S3. Al presionar el botón toma una foto, la manda por HTTP
 |---|---|
 | ESP32-S3 N16R8 (16 MB flash, 8 MB PSRAM octal) | Todo. Las fotos se guardan en la PSRAM |
 | Cámara OV3660 (integrada en la placa) | `camara.cpp`, JPEG 640×480 |
-| 2 OLED 0.96" I²C (SSD1306, 128×64) | `pantallas.cpp`; cada una en sus propios pines |
+| 2 OLED 1.3" I²C (SH1106, 128×64, modelo 130IIC V22) | `pantallas.cpp`; cada una en sus propios pines |
 | Botón push | Entrada con pull-up interno (presionado = `LOW`) |
 | Batería, TP4056, interruptor, MT3608 | No pasan por el código: son solo energía |
 
@@ -48,8 +50,10 @@ firmware/
 └── src/
     ├── main.cpp             ciclo del dispositivo
     ├── clasificador_api.cpp Wi-Fi, /health y envío de la foto
-    ├── camara.cpp           inicio de la OV3660
+    ├── camara.cpp           inicio de la OV3660 y toma de la foto
     └── pantallas.cpp        dibujo en las dos OLED
+
+firmware/pruebas/            programas sueltos para probar cada parte (ver "Pruebas de hardware")
 ```
 
 Cada archivo tiene un solo trabajo:
@@ -66,14 +70,15 @@ Están en `include/pines.h`. Si el circuito cambia, se cambia solo ese archivo y
 | Cámara D0–D7 | 11, 9, 8, 10, 12, 18, 17, 16 | Estándar |
 | Cámara VSYNC / HREF / PCLK | 6 / 7 / 13 | Estándar |
 | Cámara PWDN / RESET | sin pin (−1) | Estándar |
-| Botón (a GND) | 14 | **Sugerido: confirmar** |
-| OLED 1 SDA / SCL | 1 / 2 | **Sugerido: confirmar** |
-| OLED 2 SDA / SCL | 41 / 42 | **Sugerido: confirmar** |
+| Botón (a GND) | 14 | Confirmado en la placa armada (28/11) |
+| OLED 1 SDA / SCL | 21 / 20 | Confirmado (I²C por hardware) |
+| OLED 2 SDA / SCL | 41 / 42 | Confirmado (I²C por software) |
 
 Pines que no se deben usar:
 - **35, 36, 37:** los ocupa la PSRAM.
-- **0, 3, 45, 46:** deciden cómo arranca la placa.
-- **19, 20:** son el USB.
+- **0, 3, 45, 46:** deciden cómo arranca la placa. El 45 además fija el voltaje de la flash.
+- **19:** es del USB nativo.
+- **20:** también es del USB nativo, pero lo usa la OLED 1. Por eso el Monitor Serie va **siempre por el puerto COM** (el conector "UART") y **no** se activa `ARDUINO_USB_CDC_ON_BOOT`.
 
 ## Qué hace el programa
 
@@ -82,7 +87,7 @@ Pines que no se deben usar:
 | Paso | Pantalla 1 | Pantalla 2 |
 |---|---|---|
 | 1. Configura el botón e inicia las 2 pantallas | "Iniciando..." | Wi-Fi, última, contador |
-| 2. Inicia la cámara (si falla, lo anota y sigue) | | |
+| 2. Inicia la cámara (si falla, lo anota y sigue) y la deja con el reloj apagado | | |
 | 3. Conecta el Wi-Fi (hasta 10 s) | "Conectando a Wi-Fi..." | Se actualiza el Wi-Fi |
 | 4. Si hay Wi-Fi, despierta el servidor (`GET /health`, hasta 60 s) | "Preparando servidor..." | |
 | 5. Queda esperando | "Clasificador · Coloca el residuo y presiona el botón" | |
@@ -94,7 +99,7 @@ El paso 4 existe porque Render (plan gratuito) se duerme tras ~15 min sin uso y 
 1. **Cada 2 s** revisa el Wi-Fi. Si cambió, actualiza la pantalla 2. El Wi-Fi se reconecta solo.
 2. **Botón:** si lee `LOW`, espera 50 ms y lo vuelve a leer (**antirrebote**). Si sigue presionado:
    1. Pantalla 1: "Procesando...".
-   2. Toma la foto. Si la cámara no había iniciado, lo reintenta aquí.
+   2. Toma la foto con `tomarFoto()` (enciende el reloj de la cámara, ~0.7 s, y lo apaga antes de enviar). Si la cámara no había iniciado o no entrega foto, la reinicia y lo intenta una vez más.
    3. `clasificarFoto()` manda el JPEG y espera la respuesta (hasta 18 s).
    4. Escribe una línea en el Monitor Serie.
    5. Si clasificó: `ultima = categoría` y `contador + 1`.
@@ -129,16 +134,16 @@ Funciones internas:
 ### `src/clasificador_api.cpp` + `include/clasificador_api.h`
 Toda la comunicación con el backend.
 
-**`bool conectarWifi(uint32_t timeout_ms = 10000)`**: si ya está conectado, devuelve `true`. Si no, hace `WiFi.begin(WIFI_SSID, WIFI_PASSWORD)` y espera hasta `timeout_ms`.
+**`bool conectarWifi(uint32_t timeout_ms = 10000)`**: si ya está conectado, devuelve `true`. Si no, hace `WiFi.begin(WIFI_SSID, WIFI_PASSWORD)` y espera hasta `timeout_ms`. Baja la potencia de transmisión a 11 dBm (picos de corriente más chicos) y desactiva el ahorro de energía del Wi-Fi (`setSleep(false)`), que corta con más facilidad las conexiones HTTPS largas.
 
-**`bool despertarServidor(uint32_t timeout_ms = 60000)`**: `GET` a la URL del backend cambiando `/api/clasificar` por `/health`, por HTTPS y con certificado. Devuelve `true` si responde 200.
+**`bool despertarServidor(uint32_t timeout_ms = 60000)`**: `GET` a la URL del backend cambiando `/api/clasificar` por `/health`, por HTTPS y con certificado. Devuelve `true` si responde 200. Si falla, escribe en el Monitor Serie la causa (error TLS), la señal y la RAM libre.
 
 **`Respuesta clasificarFoto(const uint8_t *jpg, size_t len)`**:
 1. Si la foto está vacía o pasa de 300 KB → `RESPUESTA_INVALIDA` ("Foto invalida"), sin enviar nada.
 2. Si no hay Wi-Fi → `conectarWifi()`; si falla → `SIN_WIFI`.
 3. `WiFiClientSecure` con `setCACert(RAICES_GOOGLE_PEM)`: **valida el certificado del servidor**.
 4. `POST BACKEND_URL` con `Content-Type: image/jpeg` y `X-Device-Key: DEVICE_KEY`. Conexión hasta 8 s, lectura hasta 18 s.
-5. Si la lectura pasa del tiempo → `TIEMPO_AGOTADO` ("Sin respuesta"). Si falla la conexión o el TLS → `SIN_CONEXION` ("Sin conexion").
+5. Si la lectura pasa del tiempo → `TIEMPO_AGOTADO` ("Sin respuesta"). Si falla la conexión o el TLS → `SIN_CONEXION` ("Sin conexion") y escribe en el Monitor Serie la causa exacta, la señal Wi-Fi y la RAM libre.
 6. Lee el JSON con ArduinoJson. Si no se entiende o falta `ok` → `RESPUESTA_INVALIDA` ("Error de respuesta").
 7. Si `ok: true` → `CLASIFICADO` con categoría, mensaje, etiqueta, confianza, `id` y `tiempo_ms`.
 8. Si `ok: false` → `NO_CLASIFICABLE` cuando `error.codigo` es `NO_CLASIFICABLE`, y `ERROR_SERVIDOR` en cualquier otro caso. El mensaje es `error.mensaje`.
@@ -166,7 +171,7 @@ Toda la comunicación con el backend.
 | `NO_CLASIFICABLE` | Backend | HTTP 200, `ok: false` |
 | `ERROR_SERVIDOR` | Backend | 400 / 401 / 413 / 502 / 504 |
 | `SIN_WIFI` | Placa | No se pudo conectar al Wi-Fi |
-| `SIN_CONEXION` | Placa | No se abrió la conexión (servidor caído o certificado inválido) |
+| `SIN_CONEXION` | Placa | No se abrió la conexión (servidor caído, certificado inválido o Wi-Fi degradado por la cámara) |
 | `TIEMPO_AGOTADO` | Placa | Más de 18 s sin respuesta |
 | `RESPUESTA_INVALIDA` | Placa | JSON ilegible, o foto vacía o de más de 300 KB |
 | `ERROR_CAMARA` | Placa | La cámara no inició o no entregó foto |
@@ -183,9 +188,13 @@ Toda la comunicación con el backend.
 | Modo | `CAMERA_GRAB_LATEST` | Entrega la foto del momento de la pulsación, no una vieja guardada |
 | XCLK | 20 MHz | Valor estándar |
 
-Si el sensor es OV3660, aplica los ajustes del ejemplo oficial `CameraWebServer`: `vflip` (voltea vertical), brillo +1 y saturación −2.
+Si el sensor es OV3660, aplica los ajustes del ejemplo oficial `CameraWebServer`: `vflip` (voltea vertical), brillo +1 y saturación −2. Al final deja el **reloj de la cámara apagado**.
 
-En `main.cpp` la foto se toma con `esp_camera_fb_get()` y se devuelve con `esp_camera_fb_return()` en cuanto se envía.
+**`void relojCamara(bool encendido)`**: conecta o desconecta el reloj de la cámara (XCLK, GPIO 15). Apagado, el pin queda como GPIO normal en 0.
+
+**`camera_fb_t *tomarFoto()`**: enciende el reloj, descarta cuadros durante `CALENTAR_MS` (700 ms; mínimo 3 y máximo 30), que son fotos viejas o tomadas mientras la cámara reajusta la exposición, toma la foto y **apaga el reloj antes de que se envíe**. La foto sigue válida hasta `esp_camera_fb_return()`, que `main.cpp` llama en cuanto termina el envío. Devuelve `nullptr` si la cámara no entregó foto.
+
+Por qué el reloj va apagado: con el reloj encendido, el Wi-Fi del ESP32-S3 se degrada tanto que el HTTPS falla aunque la señal sea buena. Ver [Problemas encontrados](#problemas-encontrados-y-cómo-se-resolvieron).
 
 ### `src/pantallas.cpp` + `include/pantallas.h`
 Dibuja con U8g2, que maneja acentos (UTF-8), varias pantallas y varios modelos.
@@ -203,7 +212,9 @@ Dibuja con U8g2, que maneja acentos (UTF-8), varias pantallas y varios modelos.
 `centrado()` escribe centrado. Si el texto no cabe en letra grande, usa la chica. Si aún no cabe, lo recorta sin partir una letra con acento.
 
 ### `include/certificados.h`
-`RAICES_GOOGLE_PEM`: certificados raíz GTS Root R1 y R4 (vigentes hasta 2036). `*.onrender.com` encadena WE1 → **GTS Root R4**, comprobado con `openssl` el 17/11. R1 se incluye por si cambian a un certificado RSA.
+`RAICES_GOOGLE_PEM`: certificados raíz de confianza para el HTTPS.
+- **GTS Root R1 y R4** (Google Trust Services, vigentes hasta 2036). `*.onrender.com` encadena WE1 → **GTS Root R4**, comprobado con `openssl` el 17/11. R1 se incluye por si cambian a un certificado RSA.
+- **ISRG Root X1 y X2** (Let's Encrypt, vigentes hasta 2035/2040): Render puede cambiar de autoridad al renovar el certificado; con estas la placa sigue validando sin recompilar.
 
 ### `include/secrets.h` (no se sube)
 Se copia de `secrets.example.h`:
@@ -281,9 +292,8 @@ Son las mitigaciones del Hito 6 que aplican a la placa:
 | `board_build.flash_size` / `board_upload.flash_size` | `16MB` | La "N16" |
 | `board_build.partitions` | `default_16MB.csv` | Aprovecha los 16 MB |
 | `build_flags` | `-DBOARD_HAS_PSRAM` | Activa la PSRAM en Arduino |
+| `monitor_rts` / `monitor_dtr` | `0` | Abrir el Monitor Serie no reinicia la placa (no mueve las líneas del auto-reset) |
 | `lib_deps` | ArduinoJson 7, U8g2 | JSON y pantallas |
-
-Uso actual: RAM 15.9 %, Flash 14.8 %.
 
 ## Compilar, subir y ver el Monitor Serie
 
@@ -295,14 +305,49 @@ cd firmware
 pio run -t upload -t monitor
 ```
 
-Si el Monitor Serie no muestra nada usando el puerto **USB nativo** de la placa (no el de "UART"), agregar `-DARDUINO_USB_CDC_ON_BOOT=1` a `build_flags`.
+- Subir y ver el Monitor Serie **siempre por el puerto COM** (el conector "UART"). **No** activar `ARDUINO_USB_CDC_ON_BOOT`: el GPIO 20 del USB nativo lo usa la OLED 1.
+- Abrir el monitor **no reinicia** la placa (`monitor_rts = 0`, `monitor_dtr = 0`). Para ver los mensajes del arranque, presionar **RESET** con el monitor abierto. El Monitor Serie de Arduino IDE no tiene esta opción y sí reinicia la placa.
+
+## Pruebas de hardware
+
+En `firmware/pruebas/` hay programas sueltos para probar cada parte sin el resto. Los de PlatformIO se abren como proyecto aparte (su propia carpeta) y usan los `pines.h`, `secrets.h` y `certificados.h` del firmware. Los `.ino` son para Arduino IDE.
+
+| Carpeta | Qué prueba |
+|---|---|
+| `pantallas-camara` | Las 2 OLED (patrón y vista previa en vivo), la cámara y el botón |
+| `diagnostico-camara` | Que el sensor conteste por SCCB (I²C de la cámara), sin tomar fotos |
+| `solo-camara` | Solo la cámara: 5 fotos con tamaño, tiempo y si el JPEG está completo; la foto se ve en el navegador (`http://<ip>/`) |
+| `solo-camara-arduino` | Lo mismo para Arduino IDE (trae `bootloader.bin`, ver abajo) |
+| `diagnostico-pantallas` (Arduino IDE) | Pantalla 2: líneas en reposo, búsqueda I²C con SDA/SCL en los dos órdenes, dirección |
+| `diagnostico-red` | Red paso a paso: IP y DNS, salida a internet, portal cautivo, TCP, TLS y `/health` |
+| `diagnostico-red-camara` | La conexión a Render con la cámara apagada, encendida y otra vez apagada, usando las mismas funciones del firmware |
+| `bootloader-xmc-0x70` | Bootloader corregido para placas con flash XMC `0x207018` (ver abajo) |
+
+Ninguna prueba guarda ni envía fotos a otro lado, salvo `diagnostico-red-camara`, que manda una foto real al backend.
+
+## Problemas encontrados y cómo se resolvieron
+
+### "Sin conexion" con el Wi-Fi conectado (cámara)
+- **Síntoma:** la pantalla 2 dice "Wi-Fi: conectado", pero al presionar el botón la pantalla 1 dice "Sin conexion" (`http=-1`, TLS `Generic error`). La señal era buena (-53 dBm) y sobraba RAM.
+- **Cómo se encontró:** `diagnostico-red` salió todo bien sin cámara. En `diagnostico-red-camara`, `/health` funcionó antes de iniciar la cámara y falló en cuanto se inició, **incluso después de `esp_camera_deinit()`**. Bajar o subir la potencia del Wi-Fi no cambió nada.
+- **Causa:** bug abierto de la librería de la cámara ([espressif/esp32-camera#869](https://github.com/espressif/esp32-camera/issues/869)). En el ESP32-S3, el reloj de la cámara (XCLK) nunca se apaga, ni con `esp_camera_deinit()`, y con él encendido el Wi-Fi pierde paquetes hasta que las conexiones fallan.
+- **Solución:** el reloj se deja apagado y solo se enciende para tomar la foto (`relojCamara()` y `tomarFoto()` en `camara.cpp`). La foto se envía con el reloj ya apagado. Costo: ~0.7 s más por foto.
+
+### La segunda pantalla no encendía
+Los pines del código estaban bien (`diagnostico-pantallas` sirve para revisarlo). Era un problema físico de la OLED 2 (no del código) y se corrigió en el circuito.
+
+### Placa nueva reiniciándose sin parar: "XMC flash startup fail"
+- **Síntoma:** `E (31) bootloader_flash: XMC flash startup fail` y reinicio infinito, antes de llegar al programa. Borrar la flash no lo arregla.
+- **Causa:** algunas placas N16R8 clon traen la flash XMC XM25QH128C (`esptool flash_id` → `Manufacturer: 20`, `Device: 7018`). El bootloader de ESP-IDF 5.5 (Arduino core 3.3.x) solo reconoce los modelos XMC 0x40, 0x41 y 0x50, así que rechaza el 0x70 y reinicia ([espressif/esp-idf#18947](https://github.com/espressif/esp-idf/issues/18947)). La flash funciona bien.
+- **Solución:** `firmware/pruebas/bootloader-xmc-0x70/` trae un `bootloader.bin` compilado desde ESP-IDF 5.5 oficial con un solo cambio (aceptar el modelo 0x70); el parche y su SHA-256 vienen al lado. En Arduino IDE basta ponerlo junto al `.ino` y usar *Flash Mode: DIO 80MHz*. La placa del proyecto (la "antigua") no tiene este problema y el firmware principal no lo usa.
 
 ## Ajustes al circuito real
 
 | Si… | Cambiar |
 |---|---|
 | El botón o las pantallas están en otros pines | `include/pines.h` |
-| Las pantallas son SH1106 de 1.3" | En `pantallas.cpp`, `SSD1306_128X64_NONAME` → `SH1106_128X64_NONAME` (2 veces) |
+| Las pantallas fueran SSD1306 de 0.96" | En `pantallas.cpp`, `SH1106_128X64_NONAME` → `SSD1306_128X64_NONAME` (2 veces) |
+| La foto sale oscura o con mala exposición | Subir `CALENTAR_MS` en `camara.cpp` |
 | La foto sale de cabeza o en espejo | En `camara.cpp`, `set_vflip` (0/1) o agregar `s->set_hmirror(s, 1)` |
 | La IA falla mucho por foto chica u oscura | En `camara.cpp`: `FRAMESIZE_SVGA` (800×600) o brillo |
 | La cámara es la OV2640 de respaldo | Ajustar sus pines en `pines.h`; los ajustes de OV3660 se saltan solos |
@@ -310,7 +355,8 @@ Si el Monitor Serie no muestra nada usando el puerto **USB nativo** de la placa 
 
 ## Límites conocidos
 
-- **Probado solo con compilación.** Falta probarlo en la placa armada: pines, modelo de pantalla y orientación de la cámara.
+- **Probado en la placa armada (30/11):** las 2 pantallas, el botón, la cámara y el ciclo completo botón → foto → Render → resultado.
+- **Cada foto tarda ~0.7 s más** porque la cámara se "despierta" para cada foto (ver [Problemas encontrados](#problemas-encontrados-y-cómo-se-resolvieron)).
 - **El contador y la última clasificación se pierden al apagar** (no se guardan en memoria permanente).
 - **El encendido puede tardar hasta ~70 s** si no hay Wi-Fi (10 s) o si Render estaba dormido (60 s). La pantalla 1 dice qué está pasando.
 - **Mientras clasifica, la placa no hace otra cosa** (hasta 18 s): ni revisa el Wi-Fi ni lee el botón. Es a propósito: una foto a la vez.
